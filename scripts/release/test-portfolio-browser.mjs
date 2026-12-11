@@ -91,23 +91,26 @@ try {
     const signIn=page.getByRole("button",{name:"Sign in with GitHub",exact:true}).and(page.locator(":not(.sr-only)"));
     const primary=page.getByRole("button",{name:/^Rewrite (my draft|again)$/});
     const input=page.getByLabel("Write or paste here");
-    const message=page.locator(".duet-actions").getByRole("status");
+    const message=page.locator("#duet-action-allowance");
     const capture=async name=>{await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:`.tmp/release/portfolio-ui/${name}-${viewport.width}.png`,fullPage:true});};
     async function refreshSession(){await page.evaluate(()=>window.dispatchEvent(new Event("ghostwriter-allowance-changed")));}
     await page.goto(origin+"/second-voice");
     await expect(signIn).toBeVisible();await expect(primary).toBeDisabled();assert.equal(calls,0);
-    await expect(message).toContainText("3 free rewrites left today");
+    await expect(message).toContainText("3 free rewrites left in your rolling 24-hour allowance.");
     await expect(primary).toHaveCount(1);
     assert.equal(await page.evaluate(()=>scrollY),0);
     const initialAction=await primary.boundingBox();
     assert.ok(initialAction.y>=0 && initialAction.y+initialAction.height<=viewport.height);
     if (viewport.width < 768) {
       // Check the actual selected author, not a presentation-only mobile label.
-      const authors = page.getByRole("group", { name: "Choose an author" });
-      const tolkien = authors.getByRole("button", { name: /Tolkien/i });
-      await expect(tolkien).toBeVisible();
-      await expect(tolkien).toHaveAttribute("aria-pressed", "true");
-      await expect(authors.getByRole("button", { name: /Hemingway/i })).toHaveAttribute("aria-pressed", "false");
+      const authors = page.getByRole("combobox", { name: "Author", exact: true });
+      await expect(authors).toBeVisible();
+      await expect(authors).toHaveAttribute("data-value", "tolkien");
+      await authors.click();
+      await expect(page.getByRole("option", { name: /Tolkien/i })).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByRole("option", { name: /Hemingway/i })).toHaveAttribute("aria-selected", "false");
+      await authors.press("Escape");
+      await expect(authors).toHaveAttribute("aria-expanded", "false");
     }
     await capture("anonymous-recruiter");
     await signIn.click();
@@ -123,19 +126,22 @@ try {
     await expect(second.getByRole("button",{name:"Sign out",exact:true})).toBeVisible();
     await expect(second.getByRole("button",{name:/^Rewrite (my draft|again)$/})).toBeDisabled();
     await second.close();
-    await page.getByRole("button",{name:"Outcomes",exact:true}).click();
-    await page.getByRole("group",{name:"Outcome options"}).getByRole("button",{name:/Be concise/}).click();
+    await page.getByRole("combobox",{name:"Rewrite mode",exact:true}).click();
+    await page.getByRole("option",{name:"Outcomes",exact:true}).click();
+    await page.getByRole("combobox",{name:"Writing outcome",exact:true}).click();
+    await page.getByRole("option",{name:/Be concise/}).click();
     await primary.click();await expect(message).toContainText("2 rewrites left");
     await expect(page.locator(".gw-playback-panel-strong > p")).toHaveText("A lantern burned beside the quiet road.");
     await page.getByRole("button",{name:"Copy rewrite",exact:true}).click();
     await expect(page.getByRole("button",{name:"Rewrite copied",exact:true})).toBeVisible();
     await capture("result");
-    await page.getByRole("button",{name:"Authors",exact:true}).click();
+    await page.getByRole("combobox",{name:"Rewrite mode",exact:true}).click();
+    await page.getByRole("option",{name:"Authors",exact:true}).click();
     await primary.click();await expect.poll(()=>calls).toBe(2);
     await expect(message).toContainText("1 rewrites left");
     await primary.click(); // The Duet redesign uses the persistent primary rewrite action, not a removed "Surprise me" button.
     await expect.poll(()=>calls).toBe(3);await expect(primary).toBeDisabled();
-    await expect(message).toContainText("3 rewrites in the last 24 hours");
+    await expect(message).toContainText("You’ve used your free rewrites in the last 24 hours.");
     await expect(page.locator(".gw-inspiration-status-detail")).toContainText("Try again when an earlier rewrite leaves that window");
     await capture("exhausted");
     for(const status of [503,-1,429]){

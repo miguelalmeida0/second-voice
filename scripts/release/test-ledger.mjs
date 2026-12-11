@@ -27,7 +27,18 @@ function sql(statement){
 let source;
 const evidence=[];
 try{
- run(["run","--rm","-d","--name",name,"--network","none","-e","POSTGRES_PASSWORD=isolated-test-only",image]);
+ // Only retry fetching the immutable image; never retry the database assertions.
+ if(spawnSync("docker",["image","inspect",image],{stdio:"ignore",timeout:30000}).status!==0){
+  for(let attempt=1;attempt<=3;attempt++){
+   try{run(["pull",image]);break;}
+   catch(error){
+    if(attempt===3)throw error;
+    console.warn("Pinned PostgreSQL image pull failed; retrying ("+attempt+"/3).");
+    await new Promise(resolve=>setTimeout(resolve,attempt*5000));
+   }
+  }
+ }
+ run(["run","--pull=never","--rm","-d","--name",name,"--network","none","-e","POSTGRES_PASSWORD=isolated-test-only",image]);
  let ready=false;
  for(let i=0;i<40;i++){
   if(spawnSync("docker",["exec",name,"pg_isready","-h","127.0.0.1","-U","postgres"]).status===0){ready=true;break;}

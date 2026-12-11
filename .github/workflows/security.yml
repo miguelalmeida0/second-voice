@@ -14,6 +14,7 @@ on:
 jobs:
   hardening:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -33,15 +34,12 @@ jobs:
 
       - run: npm ci
 
-      - name: Install browser dependencies with bounded retries
+      - name: Configure bounded apt network retries and lock waiting
         shell: bash
         run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if timeout 8m npm run test:e2e:install; then exit 0; fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep "$((attempt * 15))"
-          done
+          printf '%s\n' 'DPkg::Lock::Timeout "180";' 'Acquire::Retries "3";' 'Acquire::http::Timeout "60";' 'Acquire::https::Timeout "60";' | sudo tee /etc/apt/apt.conf.d/99-playwright-ci >/dev/null
+      - name: Install browser dependencies
+        run: npm run test:e2e:install
 
       # This deployment is the limited Free-only portfolio. Paid certification
       # remains separately available as verify:release and is not marked passed.

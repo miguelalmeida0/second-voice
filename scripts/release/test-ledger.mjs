@@ -34,13 +34,17 @@ try{
   await new Promise(r=>setTimeout(r,500));
  }
  assert.ok(ready,"PostgreSQL readiness");
- sql("create role anon; create role authenticated; create role service_role; create schema auth; create table auth.users(id uuid primary key,email_confirmed_at timestamptz,banned_until timestamptz,email text); create table auth.sessions(id uuid primary key,user_id uuid,not_after timestamptz,created_at timestamptz not null default now());");
+ sql("create role anon; create role authenticated; create role service_role; create role supabase_auth_admin nologin; create schema auth; create table auth.users(id uuid primary key,email_confirmed_at timestamptz,banned_until timestamptz,email text); create table auth.sessions(id uuid primary key,user_id uuid,not_after timestamptz,created_at timestamptz not null default now());");
  for(const f of readdirSync("supabase/migrations").filter(f=>f.endsWith(".sql")).sort()){
   sql(readFileSync("supabase/migrations/"+f,"utf8"));
   if(f==="202609070001_ghostwriter_ai_financial_boundary.sql"){
    sql("insert into public.ghostwriter_ai_operations(account_id,idempotency_key,request_fingerprint,state,pricing_version,reserved_micro_usd) values('00000000-0000-0000-0000-000000000099','historical-upgrade-0001',repeat('a',64),'dispatched','historical-policy',750);");
   }
  }
+ // Exercise the auth-hook grants in the same disposable database as production migrations.
+ assert.equal(sql("select has_function_privilege('supabase_auth_admin','public.ghostwriter_passwordless_tokens(jsonb)','EXECUTE');"),"t");
+ for(const role of ["anon","authenticated","service_role"])
+  assert.equal(sql(`select has_function_privilege('${role}','public.ghostwriter_passwordless_tokens(jsonb)','EXECUTE');`),"f");
  assert.equal(sql("select state||':'||reserved_micro_usd from public.ghostwriter_ai_operations where idempotency_key='historical-upgrade-0001';"),"dispatched:750");
  sql("select public.ghostwriter_retention_maintenance();");
  evidence.push({scenario:"forward-migrations-preserve-existing-liability",status:"PASS"});

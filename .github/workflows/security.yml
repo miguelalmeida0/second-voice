@@ -13,7 +13,7 @@ on:
 
 jobs:
   hardening:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -33,7 +33,15 @@ jobs:
 
       - run: npm ci
 
-      - run: npm run test:e2e:install
+      - name: Install browser dependencies with bounded retries
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 8m npm run test:e2e:install; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
 
       # This deployment is the limited Free-only portfolio. Paid certification
       # remains separately available as verify:release and is not marked passed.

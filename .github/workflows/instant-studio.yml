@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   first-paint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -28,7 +28,15 @@ jobs:
       - run: npm run test:integration
       # Fail early if project flags accidentally swallow positional test filters.
       - run: npx playwright test duet.spec.ts auth.spec.ts error-states.spec.ts --project=chromium --project=mobile-chrome --list
-      - run: npx playwright install --with-deps chromium
+      - name: Install Chromium with bounded retries
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 8m npx playwright install --with-deps chromium; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
       - run: npm run test:instant
       - run: npm run test:stress
       - run: npx playwright test duet.spec.ts auth.spec.ts error-states.spec.ts --project=chromium --project=mobile-chrome

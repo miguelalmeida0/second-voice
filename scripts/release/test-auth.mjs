@@ -73,12 +73,14 @@ try{
  await wait(()=>spawnSync("docker",["exec",pg,"pg_isready","-h","127.0.0.1","-U","postgres"]).status===0,"PostgreSQL");
  // Match Supabase's service role: BYPASSRLS does not grant table privileges.
  // The app's explicit table/RPC revocations must still hold with this role.
- sql("create role anon; create role authenticated; create role service_role bypassrls; create role authenticator login password 'isolated-only' noinherit; grant anon,authenticated,service_role to authenticator; create schema auth; alter role postgres set search_path=auth,public;");
+ sql("create role anon; create role authenticated; create role supabase_auth_admin nologin; create role service_role bypassrls; create role authenticator login password 'isolated-only' noinherit; grant anon,authenticated,service_role to authenticator; create schema auth; alter role postgres set search_path=auth,public;");
  const authEnv=envFile("auth.env",{GOTRUE_API_HOST:"0.0.0.0",GOTRUE_API_PORT:9999,API_EXTERNAL_URL:base+"/auth/v1",GOTRUE_DB_DRIVER:"postgres",GOTRUE_DB_DATABASE_URL:"postgres://postgres:isolated-only@"+pg+":5432/postgres",GOTRUE_DB_NAMESPACE:"auth",GOTRUE_SITE_URL:"http://127.0.0.1:3219/",GOTRUE_DISABLE_SIGNUP:"true",GOTRUE_JWT_ADMIN_ROLES:"service_role",GOTRUE_JWT_AUD:"authenticated",GOTRUE_JWT_DEFAULT_GROUP_NAME:"authenticated",GOTRUE_JWT_EXP:3600,GOTRUE_JWT_SECRET:jwt,GOTRUE_JWT_ISSUER:base+"/auth/v1",GOTRUE_EXTERNAL_EMAIL_ENABLED:"true",GOTRUE_MAILER_AUTOCONFIRM:"false",GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED:"false"});
  docker(["run","--rm","-d","--network",network,"--name",auth,"-p","127.0.0.1::9999","--env-file",authEnv,"supabase/gotrue:v2.189.0@sha256:385184459f57569c54c25209f51f3b2be99ddd7c4ce9e3555b5d3eea8447b7cf"]);
  authPort=port(auth,9999);
  await wait(async()=> (await fetch(base+"/auth/v1/health")).ok,"GoTrue");
  for(const f of readdirSync("supabase/migrations").filter(f=>f.endsWith(".sql")).sort())sql(readFileSync("supabase/migrations/"+f,"utf8"));
+ // Exercise the real hook privileges and passwordless policy in the isolated database.
+ sql(readFileSync("tests/fixtures/passwordless-tokens.sql","utf8"));
  sql("select public.ghostwriter_retention_maintenance();");
  const restEnv=envFile("rest.env",{PGRST_DB_URI:"postgres://authenticator:isolated-only@"+pg+":5432/postgres",PGRST_DB_SCHEMAS:"public",PGRST_DB_ANON_ROLE:"anon",PGRST_JWT_SECRET:jwt,PGRST_DB_MAX_ROWS:100});
  docker(["run","--rm","-d","--network",network,"--name",rest,"-p","127.0.0.1::3000","--env-file",restEnv,"postgrest/postgrest:v14.12@sha256:54000f24847d01a2c2302e0041cf0618b875c57fb48507d743cfa9aaa50bf43c"]);

@@ -4,7 +4,7 @@ import {createHash,randomBytes,createCipheriv,createDecipheriv} from "node:crypt
 import {mkdirSync,writeFileSync,chmodSync} from "node:fs";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
-import {chromium} from "@playwright/test";
+import {chromium,expect} from "@playwright/test";
 import {createClient} from "@supabase/supabase-js";
 import {portfolioTargetSql,portfolioTargetErrors} from "./target-policy.mjs";
 
@@ -294,8 +294,11 @@ export async function runProductionGate({sql,base,anon,service,admin,appDirector
   evidence.push({test:"encrypted-synthetic-stale-export-restore",status:"PASS",elapsedMs:Date.now()-start,checks:["Auth/public schemas, functions, RLS and grants restored","negative control detects resurrected session in stale backup","newer trusted operation/deletion/revocation records reapplied before release","private ledger read denied","deleted session denied","dispatch counts equal latest trusted ledger","restore independently paused, no app or provider connection"],limitations:["Same-host recovery, key intentionally destroyed after rehearsal","Synthetic newer source remained available: missing-authoritative-history branch must remain paused","No Storage blob or external configuration backup; direct synthetic Auth deletion is not a production restore procedure"]});
   browser=await chromium.launch();const context=await browser.newContext({userAgent:ua,viewport:{width:1440,height:1000},extraHTTPHeaders:{"x-forwarded-for":jars[0].ip}});
   await context.addCookies([...jars[0]].map(([name,value])=>({name,value,url:name.startsWith("__Host-")?origin.replace("http:","https:"):origin,secure:name.startsWith("__Host-"),httpOnly:name.startsWith("__Host-")})));
-  const page=await context.newPage();clearAbuse();await page.goto(origin+"/second-voice");await page.getByRole("button",{name:"Authors",exact:true}).waitFor();
-  await page.waitForFunction(()=>Array.from(document.querySelectorAll('.gw-author-portrait')).every(image=>image.complete&&image.naturalWidth>0));
+  const page=await context.newPage();clearAbuse();await page.goto(origin+"/second-voice");
+  const authenticated=page.locator('[data-session-status="authenticated"]');
+  await authenticated.waitFor();
+  const modeControl=page.getByRole("combobox",{name:"Rewrite mode",exact:true});
+  await expect(modeControl).toHaveAttribute("data-value","author");
   const editor=page.locator("textarea").first();await editor.fill("Synthetic draft preserved across a temporary session outage.");
   // BetaSignIn only re-checks session status on mount or on its own
   // "ghostwriter-session-retry"/"ghostwriter-allowance-changed" custom
@@ -304,13 +307,26 @@ export async function runProductionGate({sql,base,anon,service,admin,appDirector
   setAuthUnavailable(true);await page.evaluate(()=>window.dispatchEvent(new Event("ghostwriter-allowance-changed")));
   await page.locator('[data-session-status="unavailable"]').waitFor();
   setAuthUnavailable(false);clearAbuse();await page.evaluate(()=>window.dispatchEvent(new Event("ghostwriter-allowance-changed")));
-  await editor.waitFor();assert.equal(await editor.inputValue(),"Synthetic draft preserved across a temporary session outage.");
+  await authenticated.waitFor();assert.equal(await editor.inputValue(),"Synthetic draft preserved across a temporary session outage.");
   evidence.push({test:"real-Auth-503-browser-draft-preservation",status:"PASS"});
-  await page.getByRole("button",{name:"Outcomes",exact:true}).click();
-  for(const name of ["Improve clarity","Get a reply","Sound confident","Be concise","Be persuasive"]){await page.getByRole("button",{name:new RegExp(name)}).click();}
-  await page.getByRole("button",{name:"Authors",exact:true}).click();
-  // Author buttons are aria-label="Choose <full name>" (AuthorOrbital.tsx), not "<name> portrait".
-  for(const name of ["Tolkien","Stephen King","Tolstoy","Hemingway"]){await page.getByRole("button",{name:new RegExp("Choose.*"+name)}).click();}
+  async function choose(control,label,value){
+   await control.click();
+   await page.getByRole("option",{name:label,exact:true}).click();
+   await expect(control).toHaveAttribute("data-value",value);
+   await expect(control).toHaveAttribute("aria-expanded","false");
+  }
+  await choose(modeControl,"Outcomes","outcome");
+  const outcome=page.getByRole("combobox",{name:"Writing outcome",exact:true});
+  for(const [label,value] of [
+   ["Improve clarity","clarity"],["Get a reply","reply"],["Sound confident","confident"],
+   ["Be concise","concise"],["Be persuasive","persuasive"]
+  ])await choose(outcome,label,value);
+  await choose(modeControl,"Authors","author");
+  const author=page.getByRole("combobox",{name:"Author",exact:true});
+  for(const [label,value] of [
+   ["J.R.R. Tolkien","tolkien"],["Stephen King","stephenking"],
+   ["Leo Tolstoy","tolstoy"],["Ernest Hemingway","hemingway"]
+  ])await choose(author,label,value);
   evidence.push({test:"all-author-and-outcome-selections",status:"PASS"});
   for(const width of [1440,768,390]){
    await page.setViewportSize({width,height:1000});await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));

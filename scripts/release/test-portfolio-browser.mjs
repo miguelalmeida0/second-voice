@@ -158,10 +158,15 @@ try {
     unavailable=true;await refreshSession();await expect(page.locator('[data-session-status="unavailable"]')).toBeVisible();await expect(signIn).toHaveCount(0);
     unavailable=false;allowance={remaining:3,todayRemaining:3,available:true};await refreshSession();await expect(primary).toBeEnabled();
     const help=page.getByRole("button",{name:"How it works",exact:true});
+    const signOut=page.getByRole("button",{name:"Sign out",exact:true,includeHidden:true});
+    // The drawer can isolate the entire header, including the sign-out button.
+    const signOutIsInert=()=>signOut.evaluate(el=>el.closest("[inert]")!==null);
     await help.click();await expect(page.getByRole("dialog")).toHaveCSS("opacity","1");
-    assert.equal(await page.getByRole("button",{name:"Sign out",exact:true}).evaluate(el=>el.inert),true);
+    await expect.poll(signOutIsInert).toBe(true);
+    await signOut.evaluate(el=>el.focus());
+    await expect(signOut).not.toBeFocused();
     await capture("help");await page.keyboard.press("Escape");await expect(page.getByRole("dialog")).toBeHidden();await expect(help).toBeFocused();
-    assert.equal(await page.getByRole("button",{name:"Sign out",exact:true}).evaluate(el=>el.inert),false);
+    await expect.poll(signOutIsInert).toBe(false);
     const geometry=await page.evaluate(()=>{window.scrollTo(0,document.documentElement.scrollHeight);return {width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,scroller:document.scrollingElement===document.documentElement,portal:!!document.querySelector("nextjs-portal")};});
     assert.ok(geometry.scrollWidth<=geometry.width);assert.ok(geometry.scroller);assert.equal(geometry.portal,false);
     const accessibility=await new AxeBuilder({page}).include(".gw-studio").withTags(["wcag2a","wcag2aa","wcag21aa","wcag22aa"]).analyze();

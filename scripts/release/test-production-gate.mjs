@@ -22,7 +22,8 @@ export async function runProductionGate({sql,base,anon,service,admin,appDirector
   active--;
   if(mode==="disconnect"){req.socket.destroy();return;}
   if(mode==="429"||mode==="500"){res.writeHead(Number(mode)).end("{}");return;}
-  const output={id:"isolated-operation-"+calls,choices:[{message:{content:mode==="malformed"?"":"The lamp remained lit beside the road."},finish_reason:"stop"}],usage:{prompt_tokens:100,completion_tokens:100}};
+  if(mode==="malformed"){res.setHeader("Content-Type","application/json");res.end("{");return;}
+  const output={id:"isolated-operation-"+calls,choices:[{message:{content:mode==="empty-content"?"":"The lamp remained lit beside the road."},finish_reason:"stop"}],usage:{prompt_tokens:100,completion_tokens:100}};
   if(mode==="missing-usage")delete output.usage;
   res.setHeader("Content-Type","application/json");res.end(JSON.stringify(output));
  });
@@ -146,18 +147,20 @@ export async function runProductionGate({sql,base,anon,service,admin,appDirector
   sql("alter role authenticator connection limit -1;");
   await waitFor(async()=> (await fetch(base+"/rest/v1/",{headers:{apikey:service,authorization:"Bearer "+service}})).ok,"database pool recovery");
   clearAbuse();evidence.push({test:"database-outage-and-connection-exhaustion-deny-before-provider",status:"PASS"});
-  for(const failure of ["429","500","disconnect","malformed","missing-usage","slow"]){
+  for(const failure of ["429","500","disconnect","malformed","empty-content","missing-usage","slow"]){
    age();sql("update public.ghostwriter_ai_control set paused=false;");mode=failure;
    const before=calls,started=Date.now();const response=await rewrite(jars[1],"production-failure-"+failure);assert.ok(response.status>=400);assert.equal(calls-before,1,"provider failure must exercise exactly one dispatch: "+failure);
    if(failure==="slow")assert.ok(Date.now()-started>=29000&&Date.now()-started<40000,"30-second provider deadline plus bounded ledger settlement");
-   // Known, definite provider rejections (429/5xx) now settle immediately as
-   // "failed" via ghostwriter_ai_settle_known_failure, releasing the user's
-   // own allowance while the fleet dispatch stamp stays charged (see
-   // 202609160002_secondvoice_provider_failure_accounting.sql). Only a truly
-   // ambiguous outcome (disconnect, malformed body, missing usage, timeout)
-   // is left "uncertain" for operator reconciliation.
-   const knownRejection=failure==="429"||failure==="500";
-   assert.equal(sql("select state from public.ghostwriter_ai_operations order by created_at desc limit 1;"),knownRejection?"failed":"uncertain");
+   // An unusable rewrite can still have billable, verifiable token usage.
+   // A truncated response or missing usage must retain the reservation.
+   if(failure==="empty-content"){
+    assert.equal(response.status,502);
+    // 100 prompt and 100 completion tokens, rounded separately to 8 + 30.
+    assert.equal(sql("select state || ':' || outcome || ':' || actual_micro_usd from public.ghostwriter_ai_operations;"),"settled:failed:38");
+   }else{
+    const knownRejection=failure==="429"||failure==="500";
+    assert.equal(sql("select state from public.ghostwriter_ai_operations;"),knownRejection?"failed":"uncertain",failure);
+   }
    // Isolated operator reconciliation only. Never refund a dispatched start.
    sql("update public.ghostwriter_ai_operations set state='settled',outcome='failed',actual_micro_usd=750,settled_at=clock_timestamp() where state='uncertain';");
    evidence.push({test:"provider-"+failure,status:"PASS",dispatches:calls-before,elapsedMs:Date.now()-started});

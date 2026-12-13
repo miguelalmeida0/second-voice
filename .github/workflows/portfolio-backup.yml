@@ -11,47 +11,98 @@ concurrency:
 jobs:
   backup:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - name: Validate backup secrets
+      - name: Validate backup configuration
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$SUPABASE_DB_URL" || { echo "SUPABASE_DB_URL is not configured" >&2; exit 1; }
-          test "${#BACKUP_ENCRYPTION_KEY}" -ge 32 || { echo "BACKUP_ENCRYPTION_KEY must be at least 32 characters" >&2; exit 1; }
-      - name: Export public schema
+          invalid=0
+          if [[ -z "$SUPABASE_DB_URL" ]]; then
+            echo "::error::SUPABASE_DB_URL is missing. Configure the Supabase session pooler connection string in repository Actions secrets."
+            invalid=1
+          elif [[ "$SUPABASE_DB_URL" != postgres://* && "$SUPABASE_DB_URL" != postgresql://* ]]; then
+            echo "::error::SUPABASE_DB_URL must be a PostgreSQL connection URI."
+            invalid=1
+          fi
+          if [[ "${#BACKUP_ENCRYPTION_KEY}" -lt 32 ]]; then
+            echo "::error::BACKUP_ENCRYPTION_KEY must be configured with a strong random secret of at least 32 characters. Keep a separate recovery copy."
+            invalid=1
+          fi
+          if (( invalid )); then
+            echo 'Backup not created. Configure both secrets in Settings > Secrets and variables > Actions, then run this workflow again.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          umask 077
+          backup_dir="$(mktemp -d "$RUNNER_TEMP/portfolio-backup.XXXXXXXX")"
+          echo "BACKUP_DIR=$backup_dir" >> "$GITHUB_ENV"
+      - name: Export and validate public schema
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          POSTGRES_IMAGE: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p .tmp/portfolio-backup
-          docker run --rm -e DATABASE_URL="$SUPABASE_DB_URL" -v "$PWD/.tmp/portfolio-backup:/backup" \
-            supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00 \
-            sh -eu -c 'pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges --schema=public --file=/backup/ghostwriter-public.dump'
-          test -s .tmp/portfolio-backup/ghostwriter-public.dump
-      - name: Encrypt backup before artifact storage
+          for attempt in 1 2 3; do
+            rm -f -- "$BACKUP_DIR/ghostwriter-public.dump"
+            if docker run --rm --user "$(id -u):$(id -g)" \
+              -e SUPABASE_DB_URL -e PGSSLMODE=require -e PGCONNECT_TIMEOUT=15 \
+              -v "$BACKUP_DIR:/backup" "$POSTGRES_IMAGE" sh -eu -c '
+                umask 077
+                pg_dump --dbname="$SUPABASE_DB_URL" --format=custom --no-owner --no-privileges --schema=public --file=/backup/ghostwriter-public.dump
+                test -s /backup/ghostwriter-public.dump
+                pg_restore --file=/dev/null --no-owner --no-privileges /backup/ghostwriter-public.dump
+              '; then
+              exit 0
+            fi
+            rm -f -- "$BACKUP_DIR/ghostwriter-public.dump"
+            if (( attempt == 3 )); then
+              echo '::error::Database export or archive validation failed after three attempts.'
+              exit 1
+            fi
+            sleep "$((attempt * 10))"
+          done
+      - name: Encrypt and verify backup before artifact storage
         env:
           BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
+          cd "$BACKUP_DIR"
+          plain=ghostwriter-public.dump
           stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-          output=".tmp/portfolio-backup/ghostwriter-public-${stamp}.dump.enc"
-          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 250000 -in .tmp/portfolio-backup/ghostwriter-public.dump -out "$output" -pass env:BACKUP_ENCRYPTION_KEY
-          rm -f .tmp/portfolio-backup/ghostwriter-public.dump
-          sha256sum "$output" > "${output}.sha256"
-          echo "BACKUP_FILE=$output" >> "$GITHUB_ENV"
+          encrypted="ghostwriter-public-${stamp}.dump.enc"
+          test -s "$plain"
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 250000 -in "$plain" -out "$encrypted" -pass env:BACKUP_ENCRYPTION_KEY
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 250000 -in "$encrypted" -pass env:BACKUP_ENCRYPTION_KEY | cmp -s "$plain" -
+          rm -f -- "$plain"
+          sha256sum "$encrypted" > "$encrypted.sha256"
+          sha256sum -c "$encrypted.sha256"
+          echo "BACKUP_FILE=$BACKUP_DIR/$encrypted" >> "$GITHUB_ENV"
       - name: Upload encrypted backup
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ghostwriter-db-backup-${{ github.run_id }}
+          name: ghostwriter-db-backup-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.BACKUP_FILE }}
             ${{ env.BACKUP_FILE }}.sha256
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+      - name: Record backup result
+        if: success()
+        shell: bash
+        run: |
+          printf '%s\n' 'Public-schema database archive exported, read-validated, encrypted, decrypt-checked and uploaded. This is not a full-project restore rehearsal.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary backup files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${BACKUP_DIR:-}" && "$BACKUP_DIR" == "$RUNNER_TEMP"/portfolio-backup.* ]]; then
+            rm -rf -- "$BACKUP_DIR"
+          fi

@@ -12,6 +12,8 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      POSTGRES_IMAGE: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
     steps:
       - name: Validate backup configuration
         env:
@@ -39,10 +41,9 @@ jobs:
           umask 077
           backup_dir="$(mktemp -d "$RUNNER_TEMP/portfolio-backup.XXXXXXXX")"
           echo "BACKUP_DIR=$backup_dir" >> "$GITHUB_ENV"
-      - name: Export and validate public schema
+      - name: Export and validate application schemas
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-          POSTGRES_IMAGE: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
         shell: bash
         run: |
           set -euo pipefail
@@ -52,7 +53,7 @@ jobs:
               -e SUPABASE_DB_URL -e PGSSLMODE=require -e PGCONNECT_TIMEOUT=15 \
               -v "$BACKUP_DIR:/backup" "$POSTGRES_IMAGE" sh -eu -c '
                 umask 077
-                pg_dump --dbname="$SUPABASE_DB_URL" --format=custom --no-owner --no-privileges --schema=public --file=/backup/ghostwriter-public.dump
+                pg_dump --dbname="$SUPABASE_DB_URL" --format=custom --no-owner --no-privileges --schema=public --schema=ghostwriter_private --file=/backup/ghostwriter-public.dump
                 test -s /backup/ghostwriter-public.dump
                 pg_restore --file=/dev/null --no-owner --no-privileges /backup/ghostwriter-public.dump
               '; then
@@ -93,11 +94,44 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+      - name: Restore encrypted archive into an isolated PostgreSQL cluster
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BACKUP_DIR"
+          sha256sum -c "$BACKUP_FILE.sha256"
+          # Only decrypted archive bytes enter the disposable container.
+          # No credentials, host volumes, network or production connection.
+          restore=$(cat <<'RESTORE'
+          set -eu
+          umask 077
+          export PGHOST=/tmp PGDATABASE=postgres PGDATA=/tmp/cluster
+          export PATH="$(pg_config --bindir):$PATH"
+          cat > /tmp/backup.dump
+          initdb -D "$PGDATA" -A trust --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$PGDATA" -o "-h '' -k /tmp" -l /tmp/server.log -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop' EXIT
+          psql -X -v ON_ERROR_STOP=1 -c 'DROP SCHEMA public' -c 'CREATE ROLE anon' \
+            -c 'CREATE ROLE authenticated' -c 'CREATE ROLE service_role'
+          pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+            --dbname=postgres /tmp/backup.dump
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          SELECT 'public.ghostwriter_rewrites'::regclass,
+                 'ghostwriter_private.enforce_combined_ai_cap()'::regprocedure;
+          SELECT count(*) AS restored_tables FROM pg_tables WHERE schemaname = 'public';
+          SQL
+          RESTORE
+          )
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 250000 -in "$BACKUP_FILE" -pass env:BACKUP_ENCRYPTION_KEY |
+            docker run --rm -i --network none --user postgres --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+              "$POSTGRES_IMAGE" sh -c "$restore"
       - name: Record backup result
         if: success()
         shell: bash
         run: |
-          printf '%s\n' 'Public-schema database archive exported, read-validated, encrypted, decrypt-checked and uploaded. This is not a full-project restore rehearsal.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Encrypted public and ghostwriter_private archive uploaded and restored in isolation. Supabase Auth, Storage, roles and grants are outside this backup.' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove temporary backup files
         if: always()
         shell: bash
